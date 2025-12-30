@@ -1,3 +1,35 @@
+// Tauri adapter for renderer.js
+
+// Polyfill window.electronAPI using Tauri APIs
+// This script will be injected into the remote page
+
+(function() {
+  // Ensure we can access Tauri APIs
+  // In Tauri 2, window.__TAURI__ is available if configured (it is by default in v2)
+  // However, we need to import from it.
+
+  if (!window.__TAURI__) {
+      console.error("Tauri API not available!");
+      return;
+  }
+
+  const { listen } = window.__TAURI__.event;
+
+  window.electronAPI = {
+      onMusicControl: (callback) => {
+          console.log("Registering music control listener via Tauri");
+          listen('music-control', (event) => {
+              console.log("Received Tauri event:", event);
+              // event.payload should match { action: '...', timestamp: ... }
+              // The rust backend sends { action: ... }
+              // We'll wrap it.
+              callback(event.payload);
+          }).catch(err => console.error("Failed to listen to music-control:", err));
+      }
+  };
+})();
+
+// Original renderer.js content follows
 /**
  * 渲染进程脚本
  * 

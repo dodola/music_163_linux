@@ -1,25 +1,23 @@
-/**
- * 设置窗口预加载脚本
- */
+// Tauri adapter for settings-preload.js
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { invoke } = window.__TAURI__.core;
 
-contextBridge.exposeInMainWorld('settingsAPI', {
+window.settingsAPI = {
   // 获取快捷键配置
-  getShortcuts: () => ipcRenderer.invoke('get-shortcuts'),
+  getShortcuts: () => invoke('get_shortcuts'),
   
   // 保存快捷键配置
-  saveShortcuts: (shortcuts) => ipcRenderer.invoke('save-shortcuts', shortcuts),
+  saveShortcuts: (shortcuts) => invoke('save_shortcuts', { shortcuts }),
   
   // 重置快捷键
-  resetShortcuts: () => ipcRenderer.invoke('reset-shortcuts'),
+  resetShortcuts: () => invoke('reset_shortcuts'),
   
   // 验证快捷键格式
-  validateAccelerator: (accelerator) => ipcRenderer.invoke('validate-accelerator', accelerator),
+  validateAccelerator: (accelerator) => invoke('validate_accelerator', { accelerator }),
   
   // 检查快捷键冲突
   checkConflict: (accelerator, excludeAction) => 
-    ipcRenderer.invoke('check-accelerator-conflict', { accelerator, excludeAction })
-});
+    invoke('check_accelerator_conflict', { accelerator, excludeAction })
+};
 
-console.log('设置窗口预加载脚本已加载');
+console.log('Tauri Settings API loaded');
