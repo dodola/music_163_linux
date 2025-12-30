@@ -1,0 +1,14 @@
+{
+  "identifier": "default",
+  "description": "Default capability for the app",
+  "local": true,
+  "remote": {
+    "urls": ["https://music.163.com/*"]
+  },
+  "permissions": [
+    "core:default",
+    "global-shortcut:default",
+    "store:default",
+    "event:default"
+  ]
+}
