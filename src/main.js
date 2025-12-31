@@ -2,6 +2,28 @@ const { app, BrowserWindow, globalShortcut, Menu } = require('electron');
 const path = require('path');
 const ShortcutManager = require('./shortcut-manager');
 const { createSettingsWindow } = require('./settings-window');
+const audioConfig = require('./audio-config');
+
+// 启用硬件加速和音频优化
+// 这些命令行开关必须在 app.ready 之前设置
+app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoEncoder');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('disable-gpu-vsync');  // 禁用垂直同步以减少延迟
+app.commandLine.appendSwitch('disable-features', 'UseChromeOSDirectVideoDecoder');
+
+// 音频相关优化
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
+// 增加音频缓冲区大小，减少卡顿（单位：帧数）
+app.commandLine.appendSwitch('audio-buffer-size', audioConfig.audioBufferSize.toString());
+
+// 设置磁盘缓存大小（字节）
+app.commandLine.appendSwitch('disk-cache-size', (audioConfig.cacheSize * 1024 * 1024).toString());
 
 // electron-store 将在应用准备就绪后动态导入
 let Store;
@@ -17,7 +39,7 @@ let mainWindow = null;
  */
 function createWindow() {
   console.log('[窗口] 开始创建主窗口');
-  
+
   // 从存储中恢复窗口状态，如果不存在则使用默认值
   const defaultWindowState = {
     width: 1200,
@@ -25,10 +47,10 @@ function createWindow() {
     x: undefined,
     y: undefined
   };
-  
+
   const savedWindowState = store.get('windowState', defaultWindowState);
   console.log('[窗口] 恢复窗口状态:', savedWindowState);
-  
+
   // 创建浏览器窗口
   mainWindow = new BrowserWindow({
     width: savedWindowState.width,
@@ -44,31 +66,67 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       // 配置 session 以持久化存储
-      partition: 'persist:netease-music'
+      partition: 'persist:netease-music',
+      // 音频优化设置
+      backgroundThrottling: audioConfig.backgroundThrottling,  // 禁用后台节流，防止音频中断
+      offscreen: false,              // 启用屏幕渲染优化
+      enableWebSQL: false,
+      // 启用媒体相关特性
+      webgl: true,
+      // 禁用节能模式以保证音频流畅
+      disableBlinkFeatures: '',
+      enableBlinkFeatures: 'AudioWorklet'  // 启用现代音频 API
     }
   });
 
   console.log('[窗口] 主窗口实例已创建');
   console.log('[窗口] 窗口尺寸: ' + savedWindowState.width + 'x' + savedWindowState.height + ', 最小尺寸: 1000x670');
-  
+
   // 配置会话以保持 Cookie 和其他数据
   const session = mainWindow.webContents.session;
   console.log('[会话] 配置会话持久化');
   console.log('[会话] Session partition:', 'persist:netease-music');
-  
+
   // 设置 Cookie 存储路径（使用 userData 目录）
   const userDataPath = app.getPath('userData');
   console.log('[会话] 用户数据路径:', userDataPath);
-  
+
   // 会话将自动持久化 Cookie、localStorage、sessionStorage 等数据
   console.log('[会话] 会话状态持久化已启用');
-  
+
+  // 配置媒体设备权限
+  session.setPermissionRequestHandler((webContents, permission, callback) => {
+    if (permission === 'media' || permission === 'mediaKeySystem') {
+      callback(true);
+    } else {
+      callback(false);
+    }
+  });
+
+  // 阻止系统休眠以保证音频播放不中断
+  const { powerSaveBlocker } = require('electron');
+  let powerSaveBlockerId = null;
+
+  mainWindow.webContents.on('media-started-playing', () => {
+    console.log('[媒体] 开始播放，阻止系统休眠');
+    if (powerSaveBlockerId === null) {
+      powerSaveBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+  });
+
+  mainWindow.webContents.on('media-paused', () => {
+    console.log('[媒体] 暂停播放，允许系统休眠');
+    if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+      powerSaveBlocker.stop(powerSaveBlockerId);
+      powerSaveBlockerId = null;
+    }
+  });
   // 保存窗口状态的函数
   const saveWindowState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       return;
     }
-    
+
     const bounds = mainWindow.getBounds();
     const windowState = {
       width: bounds.width,
@@ -76,16 +134,16 @@ function createWindow() {
       x: bounds.x,
       y: bounds.y
     };
-    
+
     store.set('windowState', windowState);
     console.log('[窗口] 保存窗口状态:', windowState);
   };
-  
+
   // 监听窗口调整大小事件
   mainWindow.on('resize', () => {
     saveWindowState();
   });
-  
+
   // 监听窗口移动事件
   mainWindow.on('move', () => {
     saveWindowState();
@@ -101,10 +159,10 @@ function createWindow() {
     console.error(`  URL: ${validatedURL}`);
     console.error(`  错误代码: ${errorCode}`);
     console.error(`  错误描述: ${errorDescription}`);
-    
+
     // 显示错误消息（可选）
     const errorMessage = `无法加载网易云音乐网页\n\n错误代码: ${errorCode}\n错误描述: ${errorDescription}\n\n请检查网络连接后重试`;
-    
+
     // 在窗口中显示错误页面
     mainWindow.webContents.executeJavaScript(`
       document.body.innerHTML = \`
@@ -126,7 +184,7 @@ function createWindow() {
     console.error('[错误] 渲染进程崩溃');
     console.error(`  原因: ${details.reason}`);
     console.error(`  退出代码: ${details.exitCode}`);
-    
+
     // 记录崩溃详细信息
     const crashInfo = {
       timestamp: new Date().toISOString(),
@@ -134,7 +192,7 @@ function createWindow() {
       exitCode: details.exitCode
     };
     console.error('[错误] 崩溃详情:', JSON.stringify(crashInfo, null, 2));
-    
+
     // 如果不是正常退出，自动重新加载页面
     if (details.reason !== 'clean-exit') {
       console.log('[信息] 尝试自动恢复...');
@@ -181,7 +239,7 @@ function createWindow() {
  */
 function sendMusicControl(action) {
   console.log(`[快捷键] 触发"${action}"快捷键`);
-  
+
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
     try {
       mainWindow.webContents.send('music-control', {
@@ -244,7 +302,7 @@ function handleVolumeDown() {
  */
 function registerGlobalShortcuts() {
   console.log('[快捷键] 开始注册全局快捷键');
-  
+
   const handlers = {
     next: handleNextTrack,
     previous: handlePreviousTrack,
@@ -254,11 +312,11 @@ function registerGlobalShortcuts() {
   };
 
   const results = shortcutManager.registerAll(handlers);
-  
+
   // 检查是否全部成功
   const allSuccess = Object.values(results).every(r => r.success);
   console.log(`[快捷键] 快捷键注册${allSuccess ? '完全成功' : '部分失败'}`);
-  
+
   return allSuccess;
 }
 
@@ -344,14 +402,14 @@ app.whenReady().then(async () => {
   console.log('[应用] 平台:', process.platform);
   console.log('[应用] Electron 版本:', process.versions.electron);
   console.log('[应用] Node 版本:', process.versions.node);
-  
+
   // 动态导入 electron-store (ES Module)
   try {
     const ElectronStore = await import('electron-store');
     Store = ElectronStore.default;
     store = new Store();
     console.log('[存储] electron-store 初始化成功');
-    
+
     // 初始化快捷键管理器
     shortcutManager = new ShortcutManager(store);
     console.log('[快捷键] 快捷键管理器初始化成功');
@@ -359,7 +417,7 @@ app.whenReady().then(async () => {
     console.error('[错误] 导入 electron-store 失败:', error.message);
     console.error('[错误] 错误堆栈:', error.stack);
   }
-  
+
   try {
     createWindow();
     console.log('[应用] 主窗口创建成功');
@@ -367,7 +425,7 @@ app.whenReady().then(async () => {
     console.error('[错误] 创建主窗口失败:', error.message);
     console.error('[错误] 错误堆栈:', error.stack);
   }
-  
+
   try {
     createMenu();
     console.log('[应用] 应用菜单创建成功');
@@ -375,7 +433,7 @@ app.whenReady().then(async () => {
     console.error('[错误] 创建应用菜单失败:', error.message);
     console.error('[错误] 错误堆栈:', error.stack);
   }
-  
+
   try {
     registerGlobalShortcuts();
   } catch (error) {
